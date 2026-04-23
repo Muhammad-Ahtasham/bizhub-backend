@@ -1,0 +1,1414 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────
+
+enum SubscriptionStatusEnum {
+  active
+  trialling
+  expired
+}
+
+enum AppraisalStatusEnum {
+  DRAFT
+  SUBMITTED
+  EDIT_REQUESTED
+  FINALIZED
+}
+
+enum OfferStatusEnum {
+  pending
+  accepted
+  declined
+}
+
+// Tracks the status of the secure invite link
+enum InvitationStatusEnum {
+  PENDING
+  ACCEPTED
+  EXPIRED
+}
+
+enum BizHubInvoiceStatusEnum {
+  DRAFT
+  SUBMITTED
+  AUTHORISED
+  SENT
+  PAID
+  OVERDUE
+  VOIDED
+  DELETED
+}
+
+// NEW ENUMS FOR CAR APPRAISAL DETAILS
+enum TransmissionEnum {
+  AUTOMATIC
+  MANUAL
+  CVT
+}
+
+enum ConditionEnum {
+  EXCELLENT
+  GOOD
+  FAIR
+  POOR
+}
+
+enum ServiceHistoryEnum {
+  FULL
+  PARTIAL
+  NONE
+}
+
+enum FeatureEnum {
+  TASK_MANAGEMENT
+  MEETING_CALENDAR
+  CHAT
+  TRAINING
+  DOCUMENT_CENTRE
+  E_SIGN
+  HR_MODULE
+  INVOICING
+  XERO
+  SHIFT_CHECK_IN
+  ANNUAL_LEAVE
+  APPRAISAL_DASHBOARD
+}
+
+// ─────────────────────────────────────────────
+// Core models
+// ─────────────────────────────────────────────
+
+model Sector {
+  id         String  @id @default(uuid()) @db.Uuid
+  name       String  @db.VarChar(100)
+  base_price Decimal @db.Decimal(10, 2)
+
+  tenants     Tenant[]
+  buyers      Buyer[]
+  invitations BuyerInvitation[] // Track invites per sector
+
+  stripe_monthly_price_id String? @db.VarChar(255)
+  stripe_yearly_price_id  String? @db.VarChar(255)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([name])
+}
+
+model Tenant {
+  id   String @id @default(uuid()) @db.Uuid
+  name String @db.VarChar(255)
+
+  full_name           String                 @db.VarChar(255)
+  email               String                 @unique @db.VarChar(255)
+  password            String                 @db.VarChar(255)
+  phone_number        String?                @db.VarChar(50)
+  profile_image       String?                @db.VarChar(500)
+
+  sector_id           String?                @db.Uuid
+  subscription_status SubscriptionStatusEnum @default(trialling)
+
+  designated_buyer_id String? @db.Uuid
+
+  sector          Sector? @relation(fields: [sector_id], references: [id])
+  designatedBuyer Buyer?  @relation("DesignatedBuyer", fields: [designated_buyer_id], references: [id], onDelete: SetNull)
+
+  staff              Staff[]
+  created_appraisals CarAppraisal[] @relation("CreatedByTenant")
+  appraisals         CarAppraisal[]
+
+  offers    AppraisalOffer[] @relation("OfferByTenant")
+  purchases CarPurchase[]    @relation("PurchaseByTenant")
+
+  notifications      Notification[]    @relation("NotificationForTenant")
+  
+  sent_invitations   BuyerInvitation[]
+  sent_staff_invites StaffInvitation[]
+
+  // New module relations
+  course_categories  CourseCategory[]
+  courses            Course[]
+  folders            Folder[]
+  doc_signs          DocSign[]
+  esign_templates    ESignTemplate[]
+  template_groups    TemplateGroup[]
+  chat_groups        ChatGroup[]
+  meetings           Meeting[]
+  admin_notifications AdminNotification[] 
+  external_shares    ExternalShare[]
+  buyers             Buyer[]
+
+  // Xero Integration Fields
+  xero_access_token  String? @db.Text
+  xero_refresh_token String? @db.Text
+  xero_tenant_id     String? @db.VarChar(255)
+  xero_token_expiry  DateTime?
+  xero_user_name     String?   @db.VarChar(255)
+  xero_user_email    String?   @db.VarChar(255)
+
+  // Stripe Connect (Dealership payments)
+  stripe_account_id String?  @db.VarChar(255)
+
+  // Stripe Platform Subscription (Tenant to BizHub payments)
+  stripe_customer_id     String? @db.VarChar(255)
+  stripe_subscription_id String? @db.VarChar(255)
+
+  // Auto-incrementing counter for native invoice numbers (BH-1001, BH-1002...)
+  invoice_counter   Int      @default(1000)
+
+  xero_accounts      XeroAccount[]
+  xero_contacts      XeroContact[]
+  xero_invoices      XeroInvoice[]
+  xero_tracking      XeroTrackingCategory[]
+  bizhub_invoices    BizHubInvoice[]
+  bank_details       BankDetails?
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([sector_id])
+}
+
+// ─────────────────────────────────────────────
+// Secure Invitation System
+// ─────────────────────────────────────────────
+
+model BuyerInvitation {
+  id          String               @id @default(uuid()) @db.Uuid
+  email       String               @db.VarChar(255)
+  token       String               @unique @db.VarChar(255) // The secure link token
+  
+  description String?              @db.Text // Optional note to the buyer
+  
+  tenant_id   String               @db.Uuid // Admin who sent the invite
+  sector_id   String               @db.Uuid
+  
+  status      InvitationStatusEnum @default(PENDING)
+  expires_at  DateTime             // Ensures link is only valid for a limited time (e.g., 48 hours)
+
+  tenant      Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  sector      Sector @relation(fields: [sector_id], references: [id], onDelete: Cascade)
+
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@unique([email, sector_id]) // Prevent spamming the same email for the same sector
+  @@index([token])
+  @@index([email])
+}
+
+// ─────────────────────────────────────────────
+// Staff Invitations
+// ─────────────────────────────────────────────
+
+model StaffInvitation {
+  id          String               @id @default(uuid()) @db.Uuid
+  email       String               @db.VarChar(255)
+  token       String               @unique @db.VarChar(255)
+  
+  tenant_id   String               @db.Uuid
+  
+  status      InvitationStatusEnum @default(PENDING)
+  expires_at  DateTime
+  
+  // Pre-configured accessible features the Admin assigns
+  accessible_features FeatureEnum[] @default([])
+
+  tenant      Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@unique([email, tenant_id]) // Prevent duplicate pending invites for same staff email
+  @@index([token])
+  @@index([email])
+}
+
+// ─────────────────────────────────────────────
+// Buyer & Staff
+// ─────────────────────────────────────────────
+
+model Buyer {
+  id        String @id @default(uuid()) @db.Uuid
+  sector_id String @db.Uuid
+  tenant_id String @db.Uuid // Links to the tenant who added/invited this buyer
+
+  full_name    String  @db.VarChar(255)
+  email        String  @unique @db.VarChar(255)
+  password     String  @db.VarChar(255)
+  phone_number String? @db.VarChar(50)
+
+  sector            Sector                 @relation(fields: [sector_id], references: [id])
+  tenant            Tenant                 @relation(fields: [tenant_id], references: [id])
+  offers            AppraisalOffer[]       @relation("OfferByBuyer")
+  staff_assignments BuyerStaffAssignment[]
+  purchases         CarPurchase[]          @relation("PurchaseByBuyer")
+  designated_tenants Tenant[]              @relation("DesignatedBuyer")
+  docsign_assignments DocSignAssignment[]
+  bizhub_invoices     BizHubInvoice[]
+
+  notifications Notification[] @relation("NotificationForBuyer")
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([sector_id])
+  // One buyer account per tenant (company); each row still has exactly one tenant_id.
+  @@unique([tenant_id])
+}
+
+// ─────────────────────────────────────────────
+// Xero Integration Models
+// ─────────────────────────────────────────────
+
+// ─────────────────────────────────────────────
+// Bank Details
+// ─────────────────────────────────────────────
+
+model BankDetails {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @unique @db.Uuid
+
+  bank_name         String  @db.VarChar(255)
+  bank_bsb          String  @db.VarChar(20)
+  bank_account_no   String  @db.VarChar(50)
+  bank_account_name String  @db.VarChar(255)
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+}
+
+model XeroContact {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  xero_contact_id String @db.VarChar(255)
+  name            String @db.VarChar(255)
+  email           String? @db.VarChar(255)
+  phone           String? @db.VarChar(50)
+  is_customer     Boolean @default(true)
+  is_supplier     Boolean @default(false)
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, xero_contact_id])
+  @@index([tenant_id])
+}
+
+model XeroAccount {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  xero_account_id String @db.VarChar(255)
+  code            String @db.VarChar(50)
+  name            String @db.VarChar(255)
+  type            String @db.VarChar(50)
+  status          String @default("ACTIVE") @db.VarChar(20)
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, xero_account_id])
+  @@index([tenant_id])
+}
+
+model XeroInvoice {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  xero_invoice_id String @db.VarChar(255)
+  invoice_number  String? @db.VarChar(100)
+  total           Decimal @db.Decimal(10, 2)
+  amount_due      Decimal @db.Decimal(10, 2)
+  status          String  @db.VarChar(50) // DRAFT, AUTHORISED, PAID, VOIDED
+  contact_name    String? @db.VarChar(255)
+  date            DateTime?
+  due_date        DateTime?
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, xero_invoice_id])
+  @@index([tenant_id])
+}
+
+model XeroTrackingCategory {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  xero_tracking_id String @db.VarChar(255)
+  name             String @db.VarChar(255)
+  status           String @db.VarChar(50)
+
+  options XeroTrackingOption[]
+  tenant  Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, xero_tracking_id])
+  @@index([tenant_id])
+}
+
+model XeroTrackingOption {
+  id                   String @id @default(uuid()) @db.Uuid
+  tracking_category_id String @db.Uuid
+
+  xero_option_id String @db.VarChar(255)
+  name           String @db.VarChar(255)
+  status         String @db.VarChar(50)
+
+  category XeroTrackingCategory @relation(fields: [tracking_category_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tracking_category_id, xero_option_id])
+}
+
+model BizHubInvoice {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+  buyer_id  String? @db.Uuid
+
+  // Xero link (nullable — absent for native path)
+  xero_invoice_id     String?  @db.VarChar(255)
+  xero_contact_id     String?  @db.VarChar(255)
+
+  // Fulfillment tracking
+  fulfillment_path    String   @default("xero") @db.VarChar(10) // "xero" | "native"
+
+  // Creator
+  created_by_id       String  @db.Uuid
+  created_by_role     String  @default("tenant") @db.VarChar(20)
+
+  // Invoice data
+  invoice_number      String? @db.VarChar(100)
+  bizhub_invoice_no   String? @unique @db.VarChar(50)
+  contact_name        String? @db.VarChar(255)
+  reference           String? @db.VarChar(255)
+  status              BizHubInvoiceStatusEnum @default(DRAFT)
+  currency_code       String  @default("AUD") @db.VarChar(10)
+  sub_total           Decimal @default(0) @db.Decimal(10, 2)
+  total_tax           Decimal @default(0) @db.Decimal(10, 2)
+  total               Decimal @default(0) @db.Decimal(10, 2)
+  amount_due          Decimal @default(0) @db.Decimal(10, 2)
+  date                DateTime?
+  due_date            DateTime?
+
+  // External contact (non-Buyer guest)
+  external_name       String?  @db.VarChar(255)
+  external_email      String?  @db.VarChar(255)
+
+  // Line items (JSONB for native invoices)
+  line_items          Json?    @db.JsonB
+
+  // Payment
+  stripe_session_id   String?  @db.VarChar(255)
+  stripe_payment_url  String?  @db.Text
+  payment_method      String?  @db.VarChar(50) // "xero_online" | "stripe" | "bank_transfer" | "cash"
+  paid_at             DateTime?
+  marked_paid_by      String?  @db.Uuid
+
+  // PDF (native path)
+  pdf_url             String?  @db.Text
+  include_bank_details Boolean @default(true)
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  buyer  Buyer?  @relation(fields: [buyer_id], references: [id], onDelete: SetNull)
+  attachments InvoiceAttachment[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, xero_invoice_id])
+  @@index([tenant_id])
+  @@index([buyer_id])
+  @@index([status])
+  @@index([created_by_id])
+  @@index([fulfillment_path])
+  @@index([external_email])
+}
+
+model InvoiceAttachment {
+  id                 String  @id @default(uuid()) @db.Uuid
+  invoice_id         String  @db.Uuid
+  xero_attachment_id String? @db.VarChar(255)
+
+  name     String  @db.VarChar(255)
+  url      String  @db.Text
+  size     Int?
+  mimetype String? @db.VarChar(100)
+
+  invoice BizHubInvoice @relation(fields: [invoice_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@index([invoice_id])
+  @@map("invoice_attachments")
+}
+
+model Staff {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  full_name     String  @db.VarChar(255)
+  email         String  @unique @db.VarChar(255)
+  password      String  @db.VarChar(255)
+  phone_number  String? @db.VarChar(50)
+  profile_image String? @db.VarChar(500)
+  is_active     Boolean @default(true)
+
+  accessible_features FeatureEnum[] @default([])
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  created_appraisals CarAppraisal[]         @relation("CreatedByStaff")
+  buyer_assignments  BuyerStaffAssignment[]
+
+  offers        AppraisalOffer[] @relation("OfferByStaff")
+  notifications Notification[]   @relation("NotificationForStaff")
+
+  // New module relations
+  course_assignments  CourseStaffAssignment[]
+  enrollments         StaffCourseEnrollment[]
+  lesson_progress     LessonProgress[]
+  quiz_attempts       QuizAttempt[]
+  certificates        Certificate[]
+  folder_permissions  FolderPermission[]
+  file_permissions    FilePermission[]
+  docsign_assignments DocSignAssignment[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([tenant_id, email])
+  @@index([tenant_id])
+}
+
+// ─────────────────────────────────────────────
+// Buyer ↔ Staff assignment (admin-managed)
+// ─────────────────────────────────────────────
+
+model BuyerStaffAssignment {
+  id       String @id @default(uuid()) @db.Uuid
+  staff_id String @db.Uuid
+  buyer_id String @db.Uuid
+
+  staff Staff @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+  buyer Buyer @relation(fields: [buyer_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([staff_id, buyer_id])
+  @@index([staff_id])
+  @@index([buyer_id])
+}
+
+// ─────────────────────────────────────────────
+// Appraisal
+// ─────────────────────────────────────────────
+
+model CarAppraisal {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  created_by_staff_id  String? @db.Uuid
+  created_by_tenant_id String? @db.Uuid
+
+  // --- 1. Vehicle Identification ---
+  make          String  @db.VarChar(100)
+  model         String  @db.VarChar(100)
+  year          Int
+  vin           String? @db.VarChar(17)
+  engine_number String  @db.VarChar(100)
+  color         String  @db.VarChar(50)
+
+  // --- 2. Condition & History ---
+  odometer        Int?
+  transmission    TransmissionEnum?
+  condition       ConditionEnum?
+  condition_notes String?             @db.Text
+  service_history ServiceHistoryEnum?
+  keys            Int?                @default(1)
+  known_damage    String?             @db.Text
+  
+  // --- 3. Pricing (Buyer/Admin only) ---
+  offer_price     Decimal?            @db.Decimal(10, 2)
+  internal_notes  String?             @db.Text
+  status          AppraisalStatusEnum @default(DRAFT)
+  pdf_url         String?
+
+  // --- 4. Workflow timestamps ---
+  submitted_at      DateTime?
+  finalized_at      DateTime?
+  edit_request_note String?           @db.Text
+
+  tenant          Tenant  @relation(fields: [tenant_id], references: [id])
+  createdByStaff  Staff?  @relation("CreatedByStaff", fields: [created_by_staff_id], references: [id])
+  createdByTenant Tenant? @relation("CreatedByTenant", fields: [created_by_tenant_id], references: [id])
+
+  offers           AppraisalOffer[]
+  appraisal_photos AppraisalPhoto[]
+  purchase         CarPurchase?
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([created_by_staff_id])
+  @@index([created_by_tenant_id])
+  @@index([status])
+}
+
+model AppraisalPhoto {
+  id               String @id @default(uuid()) @db.Uuid
+  car_appraisal_id String @db.Uuid
+  url              String @db.VarChar(500)
+
+  car_appraisal CarAppraisal @relation(fields: [car_appraisal_id], references: [id], onDelete: Cascade)
+
+  uploaded_at DateTime @default(now())
+
+  @@index([car_appraisal_id])
+}
+
+// ─────────────────────────────────────────────
+// Offers & revisions
+// ─────────────────────────────────────────────
+
+model AppraisalOffer {
+  id               String @id @default(uuid()) @db.Uuid
+  car_appraisal_id String @db.Uuid
+
+  buyer_id  String? @db.Uuid
+  tenant_id String? @db.Uuid
+  staff_id  String? @db.Uuid
+
+  price_offered Decimal         @db.Decimal(10, 2)
+  status        OfferStatusEnum @default(pending)
+
+  car_appraisal CarAppraisal @relation(fields: [car_appraisal_id], references: [id], onDelete: Cascade)
+  buyer         Buyer?       @relation("OfferByBuyer", fields: [buyer_id], references: [id], onDelete: SetNull)
+  tenant        Tenant?      @relation("OfferByTenant", fields: [tenant_id], references: [id], onDelete: SetNull)
+  staff         Staff?       @relation("OfferByStaff", fields: [staff_id], references: [id], onDelete: SetNull)
+
+  revisions OfferRevision[]
+  purchase  CarPurchase?
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([car_appraisal_id])
+  @@index([buyer_id])
+  @@index([tenant_id])
+  @@index([staff_id])
+  @@index([status])
+}
+
+model OfferRevision {
+  id            String             @id @default(uuid()) @db.Uuid
+  offer_id      String             @db.Uuid
+
+  price_offered Decimal            @db.Decimal(10, 2)
+  note          String?            @db.Text
+
+  offer AppraisalOffer @relation(fields: [offer_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@index([offer_id])
+}
+
+// ─────────────────────────────────────────────
+// Purchase
+// ─────────────────────────────────────────────
+
+model CarPurchase {
+  id               String @id @default(uuid()) @db.Uuid
+  car_appraisal_id String @unique @db.Uuid 
+  offer_id         String @unique @db.Uuid 
+
+  buyer_id  String? @db.Uuid
+  tenant_id String? @db.Uuid
+
+  full_name        String  @db.VarChar(255)
+  email            String  @db.VarChar(255)
+  phone_number     String? @db.VarChar(50)
+  delivery_address String? @db.Text
+  notes            String? @db.Text
+
+  final_price Decimal @db.Decimal(10, 2)
+
+  car_appraisal CarAppraisal   @relation(fields: [car_appraisal_id], references: [id])
+  offer         AppraisalOffer @relation(fields: [offer_id], references: [id])
+  buyer         Buyer?         @relation("PurchaseByBuyer", fields: [buyer_id], references: [id], onDelete: SetNull)
+  tenant        Tenant?        @relation("PurchaseByTenant", fields: [tenant_id], references: [id], onDelete: SetNull)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([buyer_id])
+  @@index([tenant_id])
+}
+
+// ─────────────────────────────────────────────
+// Notifications (system-generated)
+// ─────────────────────────────────────────────
+
+model Notification {
+  id String @id @default(uuid()) @db.Uuid
+
+  tenant_id String? @db.Uuid
+  buyer_id  String? @db.Uuid
+  staff_id  String? @db.Uuid
+
+  title   String  @db.VarChar(255)
+  body    String  @db.Text
+  is_read Boolean @default(false)
+
+  tenant Tenant? @relation("NotificationForTenant", fields: [tenant_id], references: [id], onDelete: Cascade)
+  buyer  Buyer?  @relation("NotificationForBuyer", fields: [buyer_id], references: [id], onDelete: Cascade)
+  staff  Staff?  @relation("NotificationForStaff", fields: [staff_id], references: [id], onDelete: SetNull)
+
+  created_at DateTime @default(now())
+
+  @@index([tenant_id])
+  @@index([buyer_id])
+  @@index([staff_id])
+  @@index([is_read])
+}
+
+// ─────────────────────────────────────────────
+// Training & LMS
+// ─────────────────────────────────────────────
+
+model CourseCategory {
+  id        String  @id @default(uuid()) @db.Uuid
+  tenant_id String  @db.Uuid
+  name      String  @db.VarChar(255)
+  is_active Boolean @default(true)
+
+  tenant  Tenant   @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  courses Course[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+}
+
+model Course {
+  id          String  @id @default(uuid()) @db.Uuid
+  tenant_id   String  @db.Uuid
+  category_id String? @db.Uuid
+
+  name              String  @db.VarChar(255)
+  description       String? @db.Text
+  has_certificate   Boolean @default(false)
+  is_published      Boolean @default(false)
+  is_active         Boolean @default(true)
+  image_url         String? @db.VarChar(500)
+
+  tenant   Tenant         @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  category CourseCategory? @relation(fields: [category_id], references: [id], onDelete: SetNull)
+
+  sections          CourseSection[]
+  staff_assignments CourseStaffAssignment[]
+  enrollments       StaffCourseEnrollment[]
+  quizzes           Quiz[]
+  certificates      Certificate[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([category_id])
+}
+
+model CourseStaffAssignment {
+  id        String @id @default(uuid()) @db.Uuid
+  course_id String @db.Uuid
+  staff_id  String @db.Uuid
+
+  course Course @relation(fields: [course_id], references: [id], onDelete: Cascade)
+  staff  Staff  @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([course_id, staff_id])
+  @@index([course_id])
+  @@index([staff_id])
+}
+
+model CourseSection {
+  id        String @id @default(uuid()) @db.Uuid
+  course_id String @db.Uuid
+
+  name        String  @db.VarChar(255)
+  description String? @db.Text
+  order       Int     @default(0)
+  is_active   Boolean @default(true)
+
+  course  Course   @relation(fields: [course_id], references: [id], onDelete: Cascade)
+  lessons Lesson[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([course_id])
+}
+
+model Lesson {
+  id         String @id @default(uuid()) @db.Uuid
+  section_id String @db.Uuid
+  course_id  String @db.Uuid
+
+  name             String  @db.VarChar(255)
+  description      String? @db.Text
+  content          String? @db.Text
+  order            Int     @default(0)
+  duration_minutes Int?
+  is_active        Boolean @default(true)
+
+  section   CourseSection     @relation(fields: [section_id], references: [id], onDelete: Cascade)
+  materials Material[]
+  progress  LessonProgress[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([section_id])
+  @@index([course_id])
+}
+
+model Material {
+  id        String @id @default(uuid()) @db.Uuid
+  lesson_id String @db.Uuid
+
+  title     String  @db.VarChar(255)
+  url       String  @db.VarChar(500)
+  mimetype  String? @db.VarChar(100)
+  size      Int?
+  is_active Boolean @default(true)
+
+  lesson Lesson @relation(fields: [lesson_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([lesson_id])
+}
+
+model StaffCourseEnrollment {
+  id        String @id @default(uuid()) @db.Uuid
+  staff_id  String @db.Uuid
+  course_id String @db.Uuid
+
+  progress_percentage Int     @default(0)
+  lessons_completed   Int     @default(0)
+  is_completed        Boolean @default(false)
+  completion_date     DateTime?
+
+  staff  Staff  @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [course_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([staff_id, course_id])
+  @@index([staff_id])
+  @@index([course_id])
+}
+
+enum LessonStatusEnum {
+  not_started
+  in_progress
+  completed
+}
+
+model LessonProgress {
+  id        String @id @default(uuid()) @db.Uuid
+  staff_id  String @db.Uuid
+  lesson_id String @db.Uuid
+  course_id String @db.Uuid
+
+  status       LessonStatusEnum @default(not_started)
+  last_accessed DateTime?
+  completed_at  DateTime?
+
+  staff  Staff  @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+  lesson Lesson @relation(fields: [lesson_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([staff_id, lesson_id])
+  @@index([staff_id])
+  @@index([lesson_id])
+  @@index([course_id])
+}
+
+model Quiz {
+  id        String @id @default(uuid()) @db.Uuid
+  course_id String @db.Uuid
+
+  title              String  @db.VarChar(255)
+  description        String? @db.Text
+  time_limit         String? @db.VarChar(20)
+  passing_percentage Int     @default(80)
+  max_attempts       Int?    // null = unlimited retakes
+  is_active          Boolean @default(true)
+
+  course    Course         @relation(fields: [course_id], references: [id], onDelete: Cascade)
+  questions Question[]
+  attempts  QuizAttempt[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([course_id])
+}
+
+model Question {
+  id      String @id @default(uuid()) @db.Uuid
+  quiz_id String @db.Uuid
+
+  question_text String  @db.Text
+  image_url     String? @db.VarChar(500)
+  order         Int     @default(0)
+  is_active     Boolean @default(true)
+
+  quiz    Quiz             @relation(fields: [quiz_id], references: [id], onDelete: Cascade)
+  options QuestionOption[]
+  answers QuizAnswer[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([quiz_id])
+}
+
+model QuestionOption {
+  id          String @id @default(uuid()) @db.Uuid
+  question_id String @db.Uuid
+
+  option_text String  @db.VarChar(500)
+  is_correct  Boolean @default(false)
+
+  question Question     @relation(fields: [question_id], references: [id], onDelete: Cascade)
+  answers  QuizAnswer[]
+
+  @@index([question_id])
+}
+
+model QuizAttempt {
+  id       String @id @default(uuid()) @db.Uuid
+  quiz_id  String @db.Uuid
+  staff_id String @db.Uuid
+
+  score     Int?
+  is_passed Boolean?
+  started_at  DateTime @default(now())
+  completed_at DateTime?
+
+  quiz    Quiz         @relation(fields: [quiz_id], references: [id], onDelete: Cascade)
+  staff   Staff        @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+  answers QuizAnswer[]
+
+  @@index([quiz_id])
+  @@index([staff_id])
+}
+
+model QuizAnswer {
+  id          String @id @default(uuid()) @db.Uuid
+  attempt_id  String @db.Uuid
+  question_id String @db.Uuid
+  option_id   String @db.Uuid
+
+  attempt  QuizAttempt    @relation(fields: [attempt_id], references: [id], onDelete: Cascade)
+  question Question       @relation(fields: [question_id], references: [id], onDelete: Cascade)
+  option   QuestionOption @relation(fields: [option_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([attempt_id, question_id])
+  @@index([attempt_id])
+  @@index([question_id])
+}
+
+model Certificate {
+  id        String @id @default(uuid()) @db.Uuid
+  staff_id  String @db.Uuid
+  course_id String @db.Uuid
+
+  issued_at DateTime @default(now())
+  pdf_url   String?  @db.VarChar(500)
+
+  staff  Staff  @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [course_id], references: [id], onDelete: Cascade)
+
+  @@unique([staff_id, course_id])
+  @@index([staff_id])
+  @@index([course_id])
+}
+
+// ─────────────────────────────────────────────
+// Document Centre
+// ─────────────────────────────────────────────
+
+model Folder {
+  id        String  @id @default(uuid()) @db.Uuid
+  tenant_id String  @db.Uuid
+  parent_id String? @db.Uuid
+
+  name String @db.VarChar(255)
+
+  tenant Tenant  @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  parent Folder? @relation("FolderChildren", fields: [parent_id], references: [id], onDelete: Cascade)
+
+  children          Folder[]           @relation("FolderChildren")
+  files             FolderFile[]
+  folder_permissions FolderPermission[]
+  external_shares   ExternalShare[]    @relation("FolderExternalShares")
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([parent_id])
+}
+
+model FolderFile {
+  id        String @id @default(uuid()) @db.Uuid
+  folder_id String @db.Uuid
+
+  name               String  @db.VarChar(255)
+  file_original_name String  @db.VarChar(255)
+  url                String  @db.VarChar(500)
+  mimetype           String? @db.VarChar(100)
+  size               Int?
+
+  folder           Folder           @relation(fields: [folder_id], references: [id], onDelete: Cascade)
+  file_permissions FilePermission[]
+  external_shares  ExternalShare[]  @relation("FileExternalShares")
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([folder_id])
+}
+
+model FolderPermission {
+  id        String @id @default(uuid()) @db.Uuid
+  folder_id String @db.Uuid
+  staff_id  String @db.Uuid
+
+  folder Folder @relation(fields: [folder_id], references: [id], onDelete: Cascade)
+  staff  Staff  @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([folder_id, staff_id])
+  @@index([folder_id])
+  @@index([staff_id])
+}
+
+model FilePermission {
+  id      String @id @default(uuid()) @db.Uuid
+  file_id String @db.Uuid
+  staff_id String @db.Uuid
+
+  file  FolderFile @relation(fields: [file_id], references: [id], onDelete: Cascade)
+  staff Staff      @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([file_id, staff_id])
+  @@index([file_id])
+  @@index([staff_id])
+}
+
+model ExternalShare {
+  id        String  @id @default(uuid()) @db.Uuid
+  tenant_id String  @db.Uuid
+  folder_id String? @db.Uuid
+  file_id   String? @db.Uuid
+
+  email String @db.VarChar(255)
+  token String @unique @db.VarChar(255)
+
+  tenant Tenant?     @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  folder Folder?     @relation("FolderExternalShares", fields: [folder_id], references: [id], onDelete: Cascade)
+  file   FolderFile? @relation("FileExternalShares", fields: [file_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@index([tenant_id])
+  @@index([folder_id])
+  @@index([file_id])
+  @@index([email])
+  @@index([token])
+}
+
+// ─────────────────────────────────────────────
+// E-Signature
+// ─────────────────────────────────────────────
+
+model DocSign {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  name               String  @db.VarChar(255)
+  file_original_name String  @db.VarChar(255)
+  url                String  @db.VarChar(500)
+  signed_url         String? @db.VarChar(500)
+  mimetype           String? @db.VarChar(100)
+  size               Int?
+  fields             String? @db.Text
+  status             Boolean @default(false)
+  doc_type           String  @default("single") @db.VarChar(20)
+  is_deleted         Boolean @default(false)
+
+  tenant      Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  assignments DocSignAssignment[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+}
+
+model DocSignAssignment {
+  id         String  @id @default(uuid()) @db.Uuid
+  docsign_id String  @db.Uuid
+  staff_id   String? @db.Uuid
+  buyer_id   String? @db.Uuid
+  email      String? @db.VarChar(255)
+  token      String? @unique @db.VarChar(255)
+
+  my_doc_url String? @db.VarChar(500)
+  fields     String? @db.Text
+  is_signed  Boolean @default(false)
+
+  docsign DocSign @relation(fields: [docsign_id], references: [id], onDelete: Cascade)
+  staff   Staff?  @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+  buyer   Buyer?  @relation(fields: [buyer_id], references: [id], onDelete: Cascade)
+
+  assigned_at DateTime @default(now())
+
+  @@index([docsign_id])
+  @@index([staff_id])
+  @@index([buyer_id])
+  @@index([email])
+}
+
+model ESignTemplate {
+  id               String  @id @default(uuid()) @db.Uuid
+  tenant_id        String  @db.Uuid
+  group_id         String? @db.Uuid
+
+  name       String  @db.VarChar(255)
+  url        String  @db.VarChar(500)
+  fields     String? @db.Text
+  mimetype   String? @db.VarChar(100)
+  size       Int?
+  is_private Boolean @default(false)
+  is_active  Boolean @default(true)
+
+  tenant Tenant         @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  group  TemplateGroup? @relation(fields: [group_id], references: [id], onDelete: SetNull)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([group_id])
+}
+
+model TemplateGroup {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  name       String  @db.VarChar(255)
+  is_private Boolean @default(false)
+
+  tenant    Tenant          @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  templates ESignTemplate[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+}
+
+// ─────────────────────────────────────────────
+// Chat & Communication
+// ─────────────────────────────────────────────
+
+enum GroupRequestStatusEnum {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model ChatGroup {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  name            String  @db.VarChar(255)
+  created_by      String  @db.Uuid
+  created_by_role String  @default("tenant") @db.VarChar(20)
+  is_approved     Boolean @default(true)
+
+  tenant   Tenant            @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  members  ChatGroupMember[]
+  messages GroupMessage[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([created_by])
+}
+
+model ChatGroupMember {
+  id       String @id @default(uuid()) @db.Uuid
+  group_id String @db.Uuid
+  user_id  String @db.Uuid
+  role     String @default("member") @db.VarChar(20)
+
+  user_role String @default("staff") @db.VarChar(20)
+
+  group ChatGroup @relation(fields: [group_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([group_id, user_id])
+  @@index([group_id])
+  @@index([user_id])
+}
+
+model ChatMessage {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+  from_id   String @db.Uuid
+  to_id     String @db.Uuid
+
+  from_role String @default("staff") @db.VarChar(20)
+  to_role   String @default("staff") @db.VarChar(20)
+
+  message   String? @db.Text
+  file_url  String? @db.VarChar(500)
+  file_type String? @db.VarChar(100)
+  file_name String? @db.VarChar(255)
+  file_size Int?
+  type      String  @default("text") @db.VarChar(20)
+  is_read   Boolean @default(false)
+
+  created_at DateTime @default(now())
+
+  @@index([tenant_id])
+  @@index([from_id])
+  @@index([to_id])
+  @@index([created_at])
+}
+
+model GroupMessage {
+  id       String @id @default(uuid()) @db.Uuid
+  group_id String @db.Uuid
+  from_id  String @db.Uuid
+
+  from_role String @default("staff") @db.VarChar(20)
+
+  message   String? @db.Text
+  file_url  String? @db.VarChar(500)
+  file_type String? @db.VarChar(100)
+  file_name String? @db.VarChar(255)
+  file_size Int?
+  type      String  @default("text") @db.VarChar(20)
+
+  group ChatGroup @relation(fields: [group_id], references: [id], onDelete: Cascade)
+  reads GroupMessageRead[]
+
+  created_at DateTime @default(now())
+
+  @@index([group_id])
+  @@index([from_id])
+  @@index([created_at])
+}
+
+model GroupMessageRead {
+  id         String @id @default(uuid()) @db.Uuid
+  message_id String @db.Uuid
+  user_id    String @db.Uuid
+
+  message GroupMessage @relation(fields: [message_id], references: [id], onDelete: Cascade)
+
+  read_at DateTime @default(now())
+
+  @@unique([message_id, user_id])
+  @@index([message_id])
+  @@index([user_id])
+}
+
+model GroupRequest {
+  id          String @id @default(uuid()) @db.Uuid
+  tenant_id   String @db.Uuid
+  requested_by String @db.Uuid
+
+  proposed_name    String                 @db.VarChar(255)
+  purpose          String?                @db.Text
+  requested_members String[]             @db.Uuid
+  status           GroupRequestStatusEnum @default(PENDING)
+
+  reviewed_by String? @db.Uuid
+  review_note String? @db.Text
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([requested_by])
+  @@index([status])
+}
+
+// ─────────────────────────────────────────────
+// Meetings & Calendar
+// ─────────────────────────────────────────────
+
+model Meeting {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  title        String  @db.VarChar(255)
+  description  String? @db.Text
+  meeting_link String  @db.VarChar(500)
+  room_name    String  @db.VarChar(255)
+  date         DateTime @db.Date
+  start_time   DateTime
+  end_time     DateTime
+  timezone     String  @default("UTC") @db.VarChar(100)
+  created_by   String  @db.Uuid
+
+  tenant       Tenant               @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  participants MeetingParticipant[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([created_by])
+  @@index([date])
+}
+
+enum ParticipantTypeEnum {
+  internal
+  external
+}
+
+model MeetingParticipant {
+  id         String @id @default(uuid()) @db.Uuid
+  meeting_id String @db.Uuid
+
+  user_id String? @db.Uuid
+  email   String  @db.VarChar(255)
+  type    ParticipantTypeEnum @default(internal)
+
+  meeting Meeting @relation(fields: [meeting_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@index([meeting_id])
+  @@index([user_id])
+}
+
+// ─────────────────────────────────────────────
+// Admin Notifications (broadcast/targeted)
+// ─────────────────────────────────────────────
+
+model AdminNotification {
+  id        String @id @default(uuid()) @db.Uuid
+  tenant_id String @db.Uuid
+
+  title              String   @db.VarChar(255)
+  message            String   @db.Text
+  notification_time  DateTime?
+  created_by         String   @db.Uuid
+
+  tenant             Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  user_notifications UserNotification[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([tenant_id])
+  @@index([created_by])
+}
+
+model UserNotification {
+  id              String @id @default(uuid()) @db.Uuid
+  notification_id String @db.Uuid
+  user_id         String @db.Uuid
+
+  is_read Boolean @default(false)
+
+  notification AdminNotification @relation(fields: [notification_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+
+  @@unique([notification_id, user_id])
+  @@index([notification_id])
+  @@index([user_id])
+  @@index([is_read])
+}
+
+// ─────────────────────────────────────────────
+// HR Module — Plans
+// ─────────────────────────────────────────────
+
+model Plan {
+  id    String @id @default(uuid()) @db.Uuid
+  name  String @db.VarChar(255)
+  price Decimal @db.Decimal(10, 2)
+
+  staff_limit Int     @default(25)
+  is_active   Boolean @default(true)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+}
+// ─────────────────────────────────────────────
+// Authentication & Security
+// ─────────────────────────────────────────────
+
+model PasswordReset {
+  id         String   @id @default(uuid()) @db.Uuid
+  email      String   @db.VarChar(255)
+  otp        String   @db.VarChar(10)
+  expires_at DateTime
+  created_at DateTime @default(now())
+
+  @@index([email])
+}
